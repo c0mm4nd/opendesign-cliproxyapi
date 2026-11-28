@@ -1,0 +1,50 @@
+name: CI and release
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test and build Linux amd64
+        run: |
+          mkdir dist
+          docker run --rm --user "$(id -u):$(id -g)" -e GOCACHE=/tmp/go-cache \
+            --volume "$PWD:/src" --workdir /src \
+            golang:1.26.8-bookworm@sha256:dc9ad6c05acc7a88e5b71bde60a5fe3bd4b9f0db209011711b464107438a8107 \
+            sh -ec 'go test -race ./... && go vet ./... && CGO_ENABLED=1 go build -trimpath -buildmode=c-shared -o dist/opendesign-flash.so .'
+          cd dist
+          sha256sum opendesign-flash.so > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: opendesign-flash-linux-amd64
+          path: |
+            dist/opendesign-flash.so
+            dist/SHA256SUMS
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: opendesign-flash-linux-amd64
+          path: dist
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag \
+            --title "$GITHUB_REF_NAME" --generate-notes \
+            dist/opendesign-flash.so dist/SHA256SUMS
