@@ -103,8 +103,107 @@ func TestQuotaViewDoesNotInventRemainingBalance(t *testing.T) {
 			Summary []metric
 		}
 	}
-	if json.Unmarshal(raw, &result) != nil || !result.OK || len(result.Result.Groups) != 0 || len(result.Result.Summary) != 6 {
+	if json.Unmarshal(raw, &result) != nil || !result.OK || len(result.Result.Groups) != 0 || len(result.Result.Summary) != 7 {
 		t.Fatalf("unexpected quota view: %s", raw)
+	}
+}
+
+func TestContextFallback(t *testing.T) {
+	const contextMessage = "Your request resulted in more tokens than this model's maximum context length allows. Please reduce the length of the messages or run compaction."
+	const standardRejection = "{\"error\":{\"code\":\"context_length_exceeded\",\"message\":\"Standard Flash also rejected the context\"}}"
+	tests := []struct {
+		name         string
+		route        string
+		ecoBody      string
+		standardBody string
+		stream       bool
+		wantStatus   int
+		wantFallback bool
+	}{
+		{"OpenAI context code", "/v1", "{\"error\":{\"code\":\"context_length_exceeded\"}}", "", false, 200, true},
+		{"reported context message", "/v1", "{\"error\":{\"message\":\"" + contextMessage + "\"}}", "", false, 200, true},
+		{"plain text before streaming", "/v1", contextMessage, "", true, 200, true},
+		{"nested response error", "/v1", "{\"response\":{\"error\":{\"code\":\"context_window_exceeded\"}}}", "", false, 200, true},
+		{"both models reject context", "/v1", contextMessage, standardRejection, false, 400, true},
+		{"other bad request", "/v1", "{\"error\":{\"code\":\"invalid_request_error\",\"message\":\"Invalid tool choice\"}}", "", false, 400, false},
+		{"output limit only", "/v1", "{\"error\":{\"message\":\"max_tokens is too large\"}}", "", false, 400, false},
+		{"explicit Eco stays explicit", "/direct/v1", contextMessage, "", false, 400, false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var calls []string
+			host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var payload struct {
+					Model     string
+					Stream    bool
+					MaxTokens int `json:"max_tokens"`
+					Messages  []map[string]string
+				}
+				if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+					t.Error(err)
+				}
+				if r.URL.Path != "/v1/chat/completions" || payload.Stream != test.stream || payload.MaxTokens != 321 ||
+					len(payload.Messages) != 1 || payload.Messages[0]["content"] != "Preserve all input" {
+					t.Errorf("request changed on %q: %+v", r.URL.Path, payload)
+				}
+				calls = append(calls, payload.Model)
+				switch {
+				case payload.Model == ecoModel:
+					w.WriteHeader(400)
+					io.WriteString(w, test.ecoBody)
+				case test.standardBody != "":
+					w.WriteHeader(400)
+					io.WriteString(w, test.standardBody)
+				case test.stream:
+					w.Header().Set("Content-Type", "text/event-stream")
+					io.WriteString(w, "data: {}\n\ndata: [DONE]\n\n")
+				default:
+					io.WriteString(w, "{\"ok\":true}")
+				}
+			}))
+			defer host.Close()
+			target, _ := url.Parse(host.URL)
+			state := newObservations()
+			relay := newRelay(target, host.Client().Transport, state)
+			model := standardModel
+			if test.route == "/direct/v1" {
+				model = ecoModel
+			}
+			payload, _ := json.Marshal(map[string]any{
+				"model": model, "max_tokens": 321, "stream": test.stream,
+				"messages": []map[string]string{{"role": "user", "content": "Preserve all input"}},
+			})
+			req := httptest.NewRequest("POST", test.route+"/chat/completions", bytes.NewReader(payload))
+			req.Header.Set("Authorization", "Bearer sk-amr-test")
+			resp := httptest.NewRecorder()
+			relay.ServeHTTP(resp, req)
+
+			wantModels := []string{ecoModel}
+			var wantRejected uint64
+			if test.wantFallback {
+				wantModels = append(wantModels, standardModel)
+				wantRejected = 1
+			}
+			if resp.Code != test.wantStatus || !reflect.DeepEqual(calls, wantModels) {
+				t.Fatalf("got HTTP %d and upstream calls %v", resp.Code, calls)
+			}
+			stats := state.read()
+			if stats.EcoQuotaRejected != 0 || stats.EcoContextRejected != wantRejected || stats.FlashFallbacks != wantRejected {
+				t.Fatalf("unexpected observations: %+v", stats)
+			}
+			if test.wantStatus == 400 {
+				body := test.ecoBody
+				if test.wantFallback {
+					body = test.standardBody
+				}
+				if resp.Body.String() != body {
+					t.Errorf("response should preserve the final upstream error")
+				}
+			}
+			if test.stream && resp.Body.String() != "data: {}\n\ndata: [DONE]\n\n" {
+				t.Errorf("stream did not complete after fallback")
+			}
+		})
 	}
 }
 

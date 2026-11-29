@@ -28,6 +28,7 @@ type snapshot struct {
 	Since                  time.Time
 	EcoAccepted            uint64
 	EcoQuotaRejected       uint64
+	EcoContextRejected     uint64
 	FlashFallbacks         uint64
 	FlashAccepted          uint64
 	LastEcoStatus          int
@@ -68,6 +69,8 @@ func (o *observations) recordEco(status int, outcome string) {
 	case "quota_rejected":
 		o.state.EcoQuotaRejected++
 		o.state.LastQuotaRejectionAt = o.state.LastEcoAt
+	case "context_rejected":
+		o.state.EcoContextRejected++
 	}
 }
 
@@ -125,7 +128,12 @@ func (t openDesignTransport) RoundTrip(req *http.Request) (*http.Response, error
 		t.observed.recordEco(0, "transport_error")
 		return nil, err
 	}
-	if !isQuotaRejection(response) {
+	switch {
+	case isQuotaRejection(response):
+		t.observed.recordEco(response.StatusCode, "quota_rejected")
+	case isContextRejection(response):
+		t.observed.recordEco(response.StatusCode, "context_rejected")
+	default:
 		outcome := "upstream_error"
 		if response.StatusCode >= 200 && response.StatusCode < 300 {
 			outcome = "accepted"
@@ -133,7 +141,6 @@ func (t openDesignTransport) RoundTrip(req *http.Request) (*http.Response, error
 		t.observed.recordEco(response.StatusCode, outcome)
 		return response, nil
 	}
-	t.observed.recordEco(response.StatusCode, "quota_rejected")
 	response.Body.Close()
 
 	response, err = t.send(req, original)
@@ -210,6 +217,28 @@ func isTierLimitRejection(response *http.Response) bool {
 	return false
 }
 
+func isContextRejection(response *http.Response) bool {
+	if response.StatusCode != http.StatusBadRequest {
+		return false
+	}
+	for _, signal := range responseSignals(response) {
+		text := strings.ToLower(strings.TrimSpace(signal))
+		switch text {
+		case "context_length_exceeded", "context_window_exceeded", "context_too_large",
+			"max_context_length_exceeded", "maximum_context_length_exceeded", "prompt_too_long":
+			return true
+		}
+		if strings.Contains(text, "context window") || strings.Contains(text, "context length") {
+			if strings.Contains(text, "exceed") || strings.Contains(text, "more tokens than") ||
+				strings.Contains(text, "too long") || strings.Contains(text, "too large") ||
+				(strings.Contains(text, "maximum context length") && strings.Contains(text, "tokens") && strings.Contains(text, "however")) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func responseSignals(response *http.Response) []string {
 	original := response.Body
 	prefix, err := io.ReadAll(io.LimitReader(original, maxErrorBytes))
@@ -218,22 +247,30 @@ func responseSignals(response *http.Response) []string {
 		return nil
 	}
 
-	var payload struct {
+	type errorFields struct {
 		Code    string
 		Type    string
 		Message string
-		Error   *struct {
-			Code    string
-			Type    string
-			Message string
-		}
+	}
+	var payload struct {
+		errorFields
+		Error    *errorFields
+		Response *struct{ Error *errorFields }
 	}
 	if json.Unmarshal(prefix, &payload) != nil {
+		text := strings.TrimSpace(string(prefix))
+		if text != "" && !strings.ContainsAny(text[:1], "{[<") {
+			return []string{text}
+		}
 		return nil
 	}
 	signals := []string{payload.Code, payload.Type, payload.Message}
 	if payload.Error != nil {
 		signals = append(signals, payload.Error.Code, payload.Error.Type, payload.Error.Message)
+	}
+	if payload.Response != nil && payload.Response.Error != nil {
+		e := payload.Response.Error
+		signals = append(signals, e.Code, e.Type, e.Message)
 	}
 	return signals
 }

@@ -29,6 +29,7 @@ const rows = [
   ["统计起始时间", "Since"],
   ["Eco 上游接受", "EcoAccepted"],
   ["Eco 额度拒绝", "EcoQuotaRejected"],
+  ["Eco 上下文超限", "EcoContextRejected"],
   ["普通 Flash 回退尝试", "FlashFallbacks"],
   ["普通 Flash 上游接受", "FlashAccepted"],
   ["上游并发拒绝", "TierLimitRejections"],
@@ -39,6 +40,7 @@ const rows = [
 const outcomes = {
   accepted: "上游接受",
   quota_rejected: "额度拒绝",
+  context_rejected: "上下文超限",
   upstream_error: "上游错误",
   transport_error: "连接错误"
 };

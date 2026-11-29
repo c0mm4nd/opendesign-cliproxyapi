@@ -93,6 +93,7 @@ func quotaResult(state snapshot) map[string]any {
 	return map[string]any{"summary": []metric{
 		{"eco_accepted", "Eco requests accepted (local)", state.EcoAccepted, "number"},
 		{"eco_quota_rejected", "Eco quota rejections (local)", state.EcoQuotaRejected, "number"},
+		{"eco_context_rejected", "Eco context limit rejections (local)", state.EcoContextRejected, "number"},
 		{"flash_fallbacks", "Flash fallback attempts (local)", state.FlashFallbacks, "number"},
 		{"flash_accepted", "Flash fallbacks accepted (local)", state.FlashAccepted, "number"},
 		{"tier_limit_rejections", "Upstream concurrency rejections (local)", state.TierLimitRejections, "number"},
@@ -109,7 +110,7 @@ func dispatch(method string, raw []byte) []byte {
 		return reply(map[string]any{
 			"schema_version": 1,
 			"metadata": map[string]any{
-				"Name": name, "Version": "0.1.1", "Author": "c0mm4nd",
+				"Name": name, "Version": "0.1.2", "Author": "c0mm4nd",
 				"GitHubRepository": "https://github.com/c0mm4nd/opendesign-cliproxyapi",
 			},
 			"capabilities": map[string]bool{"management_api": true, "quota_provider": true},

@@ -38,7 +38,7 @@ Use your existing CLIProxyAPI endpoint and client key. The OpenDesign key is use
 
 | Model ID | Behavior |
 | --- | --- |
-| `deepseek-v4.1-flash` | When CLIProxyAPI picks OpenDesign for this alias, try Eco first. Retry once with standard Flash if Eco rejects the request for quota. |
+| `deepseek-v4.1-flash` | When CLIProxyAPI picks OpenDesign for this alias, try Eco first. Retry once with standard Flash if Eco rejects the request for quota or context length. |
 | `opendesign/deepseek-v4.1-flash` | Request standard Flash from OpenDesign. |
 | `opendesign/deepseek-v4.1-flash-eco` | Request Flash Eco from OpenDesign. |
 | `opendesign/deepseek-v4-pro` | Request V4 Pro from OpenDesign. |
@@ -65,7 +65,7 @@ If OpenDesign returns `tier_limit_exceeded`, the plugin briefly retries the same
 
 ## Usage page
 
-Open **OpenDesign 用量观测** in the CLIProxyAPI Management Center. The page shows Eco requests, quota rejections, Flash fallbacks, and concurrency events observed by this instance. Counters start when the plugin loads. Official remaining quota and reset times are unavailable with an inference key.
+Open **OpenDesign 用量观测** in the CLIProxyAPI Management Center. The page shows Eco requests, quota and context rejections, Flash fallbacks, and concurrency events observed by this instance. Counters start when the plugin loads. Official remaining quota and reset times are unavailable with an inference key.
 
 ## Build from source
 
